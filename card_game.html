@@ -1221,15 +1221,16 @@ EVENT:
         
     }
     
-    //not updated
     //peer by Claude
-    //a peer with moods and hunches
+    //a peer with moods, hunches and a plan
     class peer{
         static #seeds = [];
         static #target = 0;
         static #my_scope = 0;
         static #it_scope = 0;
         static #my_last = null;
+        static #it_last = null;
+        static #it_trend = 0;
         static #card_counts = 16;
         static #min_scope = 0;
         static #max_scope = 0;
@@ -1237,6 +1238,7 @@ EVENT:
 
         static #P_plus = 0.5;
         static #anger = 0;
+        static #plan = null;
 
         static notice_init(
             card_counts,
@@ -1252,6 +1254,9 @@ EVENT:
             peer.#P_plus = 0.5;
             peer.#anger = 0;
             peer.#my_last = peer.#my_scope;
+            peer.#it_last = peer.#it_scope;
+            peer.#it_trend = 0;
+            peer.#plan = null;
         }
 
         static notice_next_seed(seeds){
@@ -1259,6 +1264,7 @@ EVENT:
                 s => Number.parseInt(s,10)
             );
             peer.#anger = peer.#anger * 0.8;
+            peer.#plan = null;
         }
 
         static notice_retarget(target){
@@ -1291,6 +1297,18 @@ EVENT:
                 }
             }
             peer.#my_last = peer.#my_scope;
+
+            if(peer.#it_last === null){
+                //pass
+            }else{
+                let move = peer.#it_scope - peer.#it_last;
+                if(Math.abs(move) > 300){
+                    peer.#it_trend = 0.6 * peer.#it_trend + 0.4 * move;
+                }else{
+                    //pass
+                }
+            }
+            peer.#it_last = peer.#it_scope;
         }
 
         static watch_event(content){
@@ -1329,6 +1347,14 @@ EVENT:
                     //pass
                 }
             }
+
+            if(content.includes("uno reverse") === true){
+                peer.#it_trend = 0;
+                peer.#it_last = peer.#it_scope;
+                peer.#my_last = peer.#my_scope;
+            }else{
+                //pass
+            }
         }
 
         static notice_take_action(){
@@ -1338,23 +1364,22 @@ EVENT:
                 //pass
             }
 
-            let hand = [...game.peer_select()];
-            let index = hand.map( (c,i) => i );
-            let own = hand.filter( c => c !== `` ).length;
+            let plan = peer.#cycle();
+            peer.#restock([...game.peer_select()],plan.need);
 
+            let hand = [...game.peer_select()];
+            let own = hand.filter( c => c !== `` ).length;
             let target = (
-                peer.#roll(1/12) === true
+                peer.#roll(1/25) === true
               ? game.get_random(10)
               : peer.#target
             );
-            let E = Math.round(45 - 15 * peer.#P_plus);
-            let feels = hand.map(
-                c => (c === ``)
-                   ? null
-                   : peer.#feel(c,target,E) + (game.get_random(101) - 50) / 100
+            let Es = peer.#guess_Es();
+            let infos = hand.map(
+                c => (c === ``) ? null : peer.#info(c,target,Es)
             );
 
-            if(peer.#roll(peer.#heat(own,feels)) === true){
+            if(peer.#roll(peer.#heat(own,infos)) === true){
                 peer.#anger = peer.#anger * 0.4;
                 game.vent(false);
                 return;
@@ -1362,63 +1387,7 @@ EVENT:
                 //pass
             }
 
-            let tilt = Math.min(1,peer.#anger / 8);
-            let picks = feels.map(
-                f => {
-                    if(f === null){
-                        return false;
-                    }else{
-                        let p = Math.min(0.9,Math.max(0.1,0.15 + 0.28 * (f + 1)));
-                        return peer.#roll(p * (1 - tilt) + 0.5 * tilt);
-                    }
-                }
-            );
-
-            let order = index.filter(
-                i => hand[i] !== ``
-            ).sort(
-                (a,b) => feels[b] - feels[a]
-            );
-            let n = picks.filter( p => p === true ).length;
-            if(n <= 4 && peer.#roll(0.8) === true){
-                for(let i of order){
-                    if(picks[i] === false && n < 5){
-                        picks[i] = true;
-                        n = n + 1;
-                    }else{
-                        //pass
-                    }
-                }
-            }else if(n >= 12 && peer.#roll(0.7) === true){
-                for(let i of [...order].reverse()){
-                    if(picks[i] === true && n > 11){
-                        picks[i] = false;
-                        n = n - 1;
-                    }else{
-                        //pass
-                    }
-                }
-            }else{
-                //pass
-            }
-
-            let empties = hand.length - own;
-            for(let i of index){
-                if(hand[i] === ``){
-                    let price = peer.#price(empties);
-                    let fund = (peer.#my_scope - price) > peer.#min_scope;
-                    if(peer.#roll(peer.#buy_p(price,n),fund) === true){
-                        picks[i] = true;
-                        empties = empties - 1;
-                        n = n + 1;
-                    }else{
-                        //pass
-                    }
-                }else{
-                    //pass
-                }
-            }
-
+            let picks = peer.#choose(hand,infos,plan,target);
             let cards = game.peer_select();
             let select_it = false;
             let k = 0;
@@ -1436,7 +1405,109 @@ EVENT:
             return base && game.get_random(1000) < Math.round(p * 1000);
         }
 
-        static #heat(own,feels){
+        static #cycle(){
+            if(peer.#plan === null){
+                let need = [6,7,7,8,8,9][game.get_random(6)];
+                let tilt = Math.min(1,peer.#anger / 8);
+                let p = 0.85 * (1 - tilt) + 0.5 * tilt;
+                if(peer.#it_trend < -2000){
+                    p = p * 0.5;
+                }else{
+                    //pass
+                }
+                peer.#plan = {need: need,odd: peer.#roll(p)};
+            }else{
+                //pass
+            }
+            return peer.#plan;
+        }
+
+        static #restock(hand,need){
+            let own = hand.filter( c => c !== `` ).length;
+            let empties = hand.length - own;
+            let buy = hand.map( c => undefined );
+            let n = own;
+            for(let i = 0; i < hand.length; i++){
+                if(hand[i] === `` && n < need){
+                    let price = peer.#price(empties);
+                    let fund = (peer.#my_scope - price) > peer.#min_scope;
+                    if(peer.#roll(peer.#buy_p(price,n),fund) === true){
+                        buy[i] = true;
+                        empties = empties - 1;
+                        n = n + 1;
+                    }else{
+                        //pass
+                    }
+                }else{
+                    //pass
+                }
+            }
+
+            if(buy.includes(true) === true){
+                let cards = game.peer_select();
+                let flag = undefined;
+                let k = 0;
+                for(
+                    let card = cards.next();
+                    card.done === false;
+                    card = cards.next(flag)
+                ){
+                    flag = buy[k];
+                    k = k + 1;
+                }
+            }else{
+                //pass
+            }
+        }
+
+        static #guess_Es(){
+            let S = peer.#seeds.length;
+            let odds = peer.#seeds.filter( s => s % 2 === 1 ).length;
+            let q = peer.#P_plus * 0.5
+                  + (1 - peer.#P_plus) * (0.5 * odds / S + (S - odds) / S);
+            let E = 60 * q;
+            return [E - 6,E,E,E + 6].map( e => Math.round(e) );
+        }
+
+        static #plus_gain(r,E){
+            let K = Math.abs((r - 20) - E);
+            return 10 * Math.round(
+                200 * (
+                    Math.exp(-K/(2*Math.PI)) - Math.exp(-Math.PI)
+                )
+            );
+        }
+
+        static #mag(x){
+            return 10 * Math.round(100 * Math.exp(-(x - (x % 2)) / Math.PI));
+        }
+
+        static #sval(x){
+            return ((x % 2) * 2 - 1) * peer.#mag(x);
+        }
+
+        static #info(card,target,Es){
+            let N = Number.parseInt(card.slice(1),10);
+            let ev = 0;
+            let mag = 0;
+            let hits = 0;
+            for(let s of peer.#seeds){
+                let r = (card[0] === "+") ? (s + N) : (s * N);
+                if((r % 10) === target){
+                    hits = hits + 1;
+                }else if(card[0] === "+"){
+                    ev = ev + Es.reduce(
+                        (a,E) => a + peer.#plus_gain(r,E),
+                        0
+                    ) / Es.length;
+                }else{
+                    mag = mag + peer.#mag(r % (target + 1));
+                }
+            }
+            return {ev: ev,mag: mag,hits: hits};
+        }
+
+        static #heat(own,infos){
             let heat = 0.15 + peer.#anger;
 
             let poor = own / peer.#card_counts;
@@ -1455,18 +1526,24 @@ EVENT:
                 //pass
             }
 
-            heat = heat + Math.min(
-                3,
-                Math.max(0,peer.#it_scope - peer.#my_scope) / (0.05 * span)
-            );
+            let lead = peer.#my_scope - peer.#it_scope;
+            heat = heat + Math.min(3,Math.max(0,-lead) / (0.05 * span));
 
-            let best = feels.filter(
-                f => f !== null
+            let best = infos.filter(
+                i => i !== null
+            ).map(
+                i => i.ev
             ).sort(
                 (a,b) => b - a
             ).slice(0,4);
-            if(best.length > 0 && best.reduce( (a,b) => a + b ,0) / best.length < 0.3){
+            if(best.length > 0 && best.reduce( (a,b) => a + b ,0) / best.length < 300){
                 heat = heat + 1;
+            }else{
+                //pass
+            }
+
+            if(lead > 0.1 * span){
+                heat = heat * 0.6;
             }else{
                 //pass
             }
@@ -1474,33 +1551,87 @@ EVENT:
             return heat / (heat + 5);
         }
 
-        static #feel(card,target,E){
-            let N = Number.parseInt(card.slice(1),10);
-            let sum = 0;
-            for(let s of peer.#seeds){
-                let r = (card[0] === "+") ? (s + N) : (s * N);
-                if((r % 10) === target){
-                    sum = sum + 0.5;
-                }else if(card[0] === "+"){
-                    let d = Math.abs((r - 20) - E);
-                    if(d <= 8){
-                        sum = sum + 2;
-                    }else if(d <= 19){
-                        sum = sum + 1;
-                    }else{
-                        sum = sum - 1;
-                    }
+        static #choose(hand,infos,plan,target){
+            let span = peer.#max_scope - peer.#min_scope;
+            let lead = peer.#my_scope - peer.#it_scope;
+            let risk = -lead / (0.1 * span);
+            if(peer.#my_scope > 0.5 * peer.#max_scope){
+                risk = risk - 0.5;
+            }else if(peer.#my_scope < 0.5 * peer.#min_scope){
+                risk = risk + 0.5;
+            }else{
+                //pass
+            }
+            risk = Math.max(-1,Math.min(1,risk));
+
+            let xs = Array.from({length: target + 1},(_,x) => x);
+            let mu = xs.reduce( (a,x) => a + peer.#sval(x) ,0) / xs.length;
+            let mm = xs.reduce( (a,x) => a + peer.#mag(x) ,0) / xs.length;
+            let R = 28 * (1 - peer.#P_plus);
+            let ctx = {
+                risk: 0.1 * risk,
+                odd: plan.odd,
+                Ec: 0.5 * R * (mu - 0.25 * mm)
+            };
+
+            let known = hand.map( (c,i) => i ).filter( i => hand[i] !== `` );
+            let tilt = Math.min(1,peer.#anger / 8);
+            let picks = hand.map( c => false );
+            for(let i of known){
+                let p = Math.min(
+                    0.9,
+                    Math.max(0.1,1 / (1 + Math.exp(-0.6 * infos[i].ev / 800)))
+                );
+                picks[i] = peer.#roll(p);
+            }
+
+            let J = peer.#judge(infos,picks,ctx);
+            let tau0 = 600 * (0.6 + 1.5 * tilt);
+            for(let t = 0; t < 80 && known.length > 0; t++){
+                let i = known[game.get_random(known.length)];
+                picks[i] = !picks[i];
+                let J2 = peer.#judge(infos,picks,ctx);
+                let tau = tau0 * (1 - t / 80) + 30;
+                if(J2 >= J || peer.#roll(Math.exp((J2 - J) / tau)) === true){
+                    J = J2;
                 }else{
-                    let x = r % (target + 1);
-                    let strong = (x <= 3);
-                    if(x % 2 === 0){
-                        sum = sum + (strong ? 2 : 0.5);
-                    }else{
-                        sum = sum - (strong ? 2 : 0.5);
-                    }
+                    picks[i] = !picks[i];
                 }
             }
-            return sum / peer.#seeds.length;
+            return picks;
+        }
+
+        static #judge(infos,picks,ctx){
+            let n = 0;
+            let ev = 0;
+            let mag = 0;
+            let hits = 0;
+            for(let i = 0; i < infos.length; i++){
+                if(picks[i] === true && infos[i] !== null){
+                    n = n + 1;
+                    ev = ev + infos[i].ev;
+                    mag = mag + infos[i].mag;
+                    hits = hits + infos[i].hits;
+                }else{
+                    //pass
+                }
+            }
+
+            let J = 0.6 * ev + ctx.risk * mag;
+            if(ctx.odd === true && hits % 2 === 1){
+                J = J + 3000;
+            }else{
+                //pass
+            }
+            J = J + ((n % 2 === 1) ? 1 : -1) * ctx.Ec;
+            if(n < 5){
+                J = J - 6000 * (5 - n);
+            }else if(n > 11){
+                J = J - 800 * (n - 11);
+            }else{
+                //pass
+            }
+            return J;
         }
 
         static #price(empty){
